@@ -1985,6 +1985,18 @@ if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
+# ------------------------ libtermcap alias of our libtinfo ------------------------
+# gdb and readline probe tgetent with the order "termcap, tinfow, tinfo, ...", but ncurses does not install libtermcap.
+# Without one in the toolchain gdb is linked against the system's libtermcap/libtinfo, while at run time the RPATH makes
+# it load our libtinfo instead. Providing libtermcap as an alias of our libtinfo keeps linking and running consistent.
+for NCURSES_LIB_DIR in "$PREFIX_DIR/lib64" "$PREFIX_DIR/lib"; do
+  for NCURSES_LIB_TYPE in so a; do
+    if [[ -e "$NCURSES_LIB_DIR/libtinfo.$NCURSES_LIB_TYPE" && ! -e "$NCURSES_LIB_DIR/libtermcap.$NCURSES_LIB_TYPE" ]]; then
+      ln -s "libtinfo.$NCURSES_LIB_TYPE" "$NCURSES_LIB_DIR/libtermcap.$NCURSES_LIB_TYPE"
+    fi
+  done
+done
+
 # ------------------------ patch for global 6.6.5/Python linking error ------------------------
 echo "int main() { return 0; }" | gcc -x c -ltinfow -o /dev/null - 2>/dev/null
 if [[ $? -eq 0 ]]; then

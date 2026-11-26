@@ -108,9 +108,13 @@ WSL2(Debian 13)
 + binutils 2.47的源码包不再包含gold，安装的binutils中不会有 `ld.gold` ，脚本保留 `--enable-gold` 以兼容旧版本(没有gold时该选项会被忽略)
 + openssl使用3.5 LTS。openssl 4.x移除了python 3.15仍在使用的 `OPENSSL_sk_set_thunks` ，会导致python的 `_ssl` 模块不可用
 + mold使用2.42.1。mold 3.x改为Rust实现，不再支持cmake构建
++ gdb链接和运行时都使用工具链自带的终端库。gdb和readline按 `termcap、tinfow、tinfo...` 的顺序探测 `tgetent` ，而ncurses不提供libtermcap，所以脚本在安装ncurses后补一个 `libtermcap.so -> libtinfo.so` 的别名。否则gdb会链接到系统的libtermcap/libtinfo，运行时又因为RPATH加载工具链里的libtinfo，每次启动都打印 `no version information available`
 
 ### History
 
++ 2026-11-27
+  + 修复gdb的终端库: 安装ncurses后补 `libtermcap.so -> libtinfo.so` 和 `libtermcap.a -> libtinfo.a` 的别名，gdb链接和运行时都用工具链自带的库，
+    不再每次启动都打印 `no version information available` (见“兼容性说明”)
 + 2026-11-26    Created
   + gcc -> 16.2.0
   + binutils -> 2.47
