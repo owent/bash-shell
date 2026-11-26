@@ -6,20 +6,31 @@ set(PACKAGE_VENDOR OWenT CACHE STRING "")
 
 # pstl is removed in LLVM 23. libclc becomes a runtime that only supports OpenCL device triples(e.g. spirv64-unknown-unknown),
 # it can not be built for the native host triple any more, so it's removed too.
-set(LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;lld;llvm;lldb;mlir;polly" CACHE STRING "")
-set(LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind" CACHE STRING "")
+# Not enabled here, see README:
+#   llvm-libgcc  can not be enabled together with compiler-rt and libunwind
+#   orc-rt       orc-rt/lib/executor/ExecutorProcessInfo.cpp misses #include <cerrno> and fails to compile with libc++
+#   offload      the per-target runtimes build leaves CMAKE_SYSTEM_PROCESSOR empty, which offload's host plugin needs
+#   libsycl      depends on offload
+# The stage1 lists are passed through to stage2 and would override these two, see BOOTSTRAP_LLVM_ENABLE_* in
+# distribution-stage1.cmake
+set(LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;flang;lld;lldb;mlir;llvm;polly" CACHE STRING "")
+set(LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp;flang-rt" CACHE STRING "")
+# Fortran module files of the runtimes (a separate distribution component each)
+set(LLVM_RUNTIME_DISTRIBUTION_COMPONENTS "libomp-mod;flang-rt-mod" CACHE STRING "")
 
 set(LLVM_ENABLE_BACKTRACES OFF CACHE BOOL "")
 set(LLVM_ENABLE_DIA_SDK OFF CACHE BOOL "")
 set(LLVM_ENABLE_LIBCXX ON CACHE BOOL "")
 # set(LLVM_ENABLE_LIBEDIT OFF CACHE BOOL "")
+# ThinLTO instead of full LTO: linking the mlir/flang tools with full LTO is mostly single threaded and needs
+# hours and a lot of memory. ThinLTO is also what upstream uses for its own release builds with mlir and flang.
 if(NOT LLVM_USE_LINKER)
   set(LLVM_ENABLE_LLD ON CACHE BOOL "")
-  set(LLVM_ENABLE_LTO ON CACHE BOOL "")
+  set(LLVM_ENABLE_LTO Thin CACHE STRING "")
 else()
   unset(LLVM_ENABLE_LLD)
   unset(LLVM_ENABLE_LLD CACHE)
-  set(LLVM_ENABLE_LTO ON CACHE BOOL "")
+  set(LLVM_ENABLE_LTO Thin CACHE STRING "")
 endif()
 set(LLVM_ENABLE_PER_TARGET_RUNTIME_DIR ON CACHE BOOL "")
 set(LLVM_ENABLE_TERMINFO OFF CACHE BOOL "")
@@ -42,7 +53,7 @@ set(CLANG_DEFAULT_OBJCOPY llvm-objcopy CACHE STRING "")
 set(CLANG_DEFAULT_RTLIB compiler-rt CACHE STRING "")
 set(CLANG_DEFAULT_UNWINDLIB libunwind CACHE STRING "")
 set(CLANG_ENABLE_STATIC_ANALYZER ON CACHE BOOL "")
-set(CLANG_PLUGIN_SUPPORT OFF CACHE BOOL "")
+# plugin support is left at its default(ON), so that clang can load plugins
 
 set(ENABLE_LINKER_BUILD_ID ON CACHE BOOL "")
 set(ENABLE_X86_RELAX_RELOCATIONS ON CACHE BOOL "")
@@ -223,7 +234,7 @@ foreach(target ${LINUX_SCAN_TARGETS})
     set(RUNTIMES_${target}_SANITIZER_TEST_CXX "libc++" CACHE STRING "")
     set(RUNTIMES_${target}_SANITIZER_TEST_CXX_INTREE ON CACHE BOOL "")
     set(RUNTIMES_${target}_LLVM_TOOLS_DIR "${CMAKE_BINARY_DIR}/bin" CACHE BOOL "")
-    set(RUNTIMES_${target}_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind" CACHE STRING "")
+    set(RUNTIMES_${target}_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp;flang-rt" CACHE STRING "")
 
     # Use .build-id link.
     list(APPEND RUNTIME_BUILD_ID_LINK "${target}")
@@ -432,13 +443,53 @@ set(LLVM_TOOLCHAIN_TOOLS_SELECT
     llvm-remarkutil
     llvm-cvtres
     llvm-readtapi
-    llvm-debuginfo-analyzer)
+    llvm-debuginfo-analyzer
+    # Added since LLVM 21
+    llvm-cas
+    llvm-cgdata
+    llvm-ctxprof-util
+    clang-nvlink-wrapper
+    clang-installapi
+    clang-ssaf-analyzer
+    clang-ssaf-format
+    clang-ssaf-linker)
 if(CMAKE_HOST_SYSTEM_NAME MATCHES "Linux|Windows")
   list(APPEND LLVM_TOOLCHAIN_TOOLS_SELECT llvm-jitlink llvm-jitlistener)
 endif()
 list(FIND LLVM_ENABLE_PROJECTS "polly" __POLLY_index)
 if(${__POLLY_index} GREATER -1)
   list(APPEND LLVM_TOOLCHAIN_TOOLS_SELECT LLVMPolly PollyISL)
+endif()
+# add_mlir_tool(...) in <llvm-project>/mlir
+list(FIND LLVM_ENABLE_PROJECTS "mlir" __MLIR_index)
+if(${__MLIR_index} GREATER -1)
+  list(APPEND LLVM_TOOLCHAIN_TOOLS_SELECT
+       mlir-opt
+       mlir-tblgen
+       mlir-translate
+       mlir-reduce
+       mlir-lsp-server
+       mlir-pdll-lsp-server
+       mlir-query
+       mlir-rewrite
+       mlir-runner
+       mlir-pdll
+       mlir-src-sharder
+       mlir-linalg-ods-yaml-gen
+       mlir-irdl-to-cpp
+       tblgen-lsp-server
+       tblgen-to-irdl)
+endif()
+# add_flang_tool(...) in <llvm-project>/flang
+list(FIND LLVM_ENABLE_PROJECTS "flang" __FLANG_index)
+if(${__FLANG_index} GREATER -1)
+  list(APPEND LLVM_TOOLCHAIN_TOOLS_SELECT
+       flang
+       bbc
+       tco
+       fir-opt
+       fir-lsp-server
+       f18-parse-demo)
 endif()
 set(LLVM_TOOLCHAIN_TOOLS ${LLVM_TOOLCHAIN_TOOLS_SELECT} CACHE STRING "")
 
@@ -463,7 +514,28 @@ set(LLVM_DISTRIBUTION_ADDTIONAL_COMPONENTS
     pp-trace
     opt-viewer
     # unwind, cxx, cxxabi are already included in runtimes From <llvm-project>/clang/cmake/caches/Apple-stage2.cmake
-    Remarks)
+    Remarks
+    # lldb tools and headers
+    lldb-dap
+    lldb-argdumper
+    lldb-mcp
+    lldb-headers
+    lldbIntelFeatures
+    # mlir development files and the runtime libraries used by mlir-runner
+    mlir-headers
+    mlir-libraries
+    mlir-cmake-exports
+    mlir_runner_utils
+    mlir_c_runner_utils
+    mlir_async_runtime
+    mlir_float16_utils
+    mlir_apfloat_wrappers
+    # flang development files and the ISO_Fortran_binding.h header
+    flang-headers
+    flang-libraries
+    flang-cmake-exports
+    flang-fortran-binding
+    )
 #[[
 # From <llvm-project>/clang/cmake/caches/MultiDistributionExample.cmake . These targets are development targets, and
 # them will only available when LLVM_INSTALL_TOOLCHAIN_ONLY=OFF

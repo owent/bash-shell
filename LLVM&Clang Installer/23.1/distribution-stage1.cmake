@@ -23,7 +23,7 @@ set(LLVM_INCLUDE_GO_TESTS OFF CACHE BOOL "")
 # https://github.com/llvm/llvm-project/issues/57545
 # ld.gold: internal error in do_layout
 ]]
-set(LLVM_LLVM_INCLUDE_TESTS OFF CACHE BOOL "")
+set(LLVM_INCLUDE_TESTS OFF CACHE BOOL "")
 set(BOLT_INCLUDE_TESTS OFF CACHE BOOL "")
 
 if(WIN32)
@@ -162,13 +162,15 @@ endif()
 if(NOT BOOTSTRAP_LLVM_USE_LINKER)
   set(BOOTSTRAP_LLVM_ENABLE_LLD ON CACHE BOOL "")
 endif()
-set(BOOTSTRAP_LLVM_ENABLE_LTO ON CACHE BOOL "")
+# ThinLTO for stage2 instead of full LTO, see distribution-stage2.cmake. The installer adds -Wl,--thinlto-jobs to the
+# stage2 linker flags, because lld would otherwise run one ThinLTO thread per core in every link.
+set(BOOTSTRAP_LLVM_ENABLE_LTO Thin CACHE STRING "")
 
 #[[
 # https://github.com/llvm/llvm-project/issues/57545
 # ld.gold: internal error in do_layout
 ]]
-set(BOOTSTRAP_LLVM_LLVM_INCLUDE_TESTS OFF CACHE BOOL "")
+set(BOOTSTRAP_LLVM_INCLUDE_TESTS OFF CACHE BOOL "")
 set(BOOTSTRAP_BOLT_INCLUDE_TESTS OFF CACHE BOOL "")
 
 set(CLANG_BOOTSTRAP_TARGETS
@@ -197,6 +199,12 @@ foreach(variableName ${variableNames})
     list(APPEND EXTRA_ARGS "-D${new_name}=${${variableName}}")
   endif()
 endforeach()
+
+# Stage1 itself only needs clang and lld to build stage2. The bootstrap build passes stage1's
+# LLVM_ENABLE_PROJECTS and LLVM_ENABLE_RUNTIMES through to stage2, which silently overrides the lists in
+# distribution-stage2.cmake, so the stage2 lists are also handed over explicitly here.
+set(BOOTSTRAP_LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;flang;lld;lldb;mlir;llvm;polly" CACHE STRING "")
+set(BOOTSTRAP_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp;flang-rt" CACHE STRING "")
 
 # Setup the bootstrap build.
 set(CLANG_ENABLE_BOOTSTRAP ON CACHE BOOL "")

@@ -321,6 +321,31 @@ function check_and_download() {
   echo "${PKG_VAR_VAL[0]}"
 }
 
+# ======================= 下载源码压缩包 =======================
+# Some hosts answer with a short html error page (e.g. "456 Blocked" from thrysoee.dk, 406 from gitlab.gnome.org), and
+# check_and_download only checks that the file exists. So the urls are tried in turn and the tarball is verified before use.
+# usage: download_compressed_package <name> <match expr> <output file> <url> [<url>...]
+function download_compressed_package() {
+  DOWNLOAD_PKG_NAME="$1"
+  DOWNLOAD_PKG_MATCH_EXPR="$2"
+  DOWNLOAD_PKG_FILE="$3"
+  shift 3
+  DOWNLOAD_PKG_URLS=("$@")
+  if [[ -e "$DOWNLOAD_PKG_FILE" ]] && ! tar -taf "$DOWNLOAD_PKG_FILE" > /dev/null 2>&1; then
+    rm -f "$DOWNLOAD_PKG_FILE"
+  fi
+  for DOWNLOAD_PKG_URL in "${DOWNLOAD_PKG_URLS[@]}"; do
+    DOWNLOAD_PKG_PATH="$(check_and_download "$DOWNLOAD_PKG_NAME" "$DOWNLOAD_PKG_MATCH_EXPR" "$DOWNLOAD_PKG_URL" "$DOWNLOAD_PKG_FILE")"
+    if [[ $? -eq 0 ]] && tar -taf "$DOWNLOAD_PKG_PATH" > /dev/null 2>&1; then
+      echo "$DOWNLOAD_PKG_PATH"
+      return 0
+    fi
+    rm -f "$DOWNLOAD_PKG_PATH"
+  done
+  echo -e "\\033[31;1mDownload $DOWNLOAD_PKG_NAME ($DOWNLOAD_PKG_FILE) from ${DOWNLOAD_PKG_URLS[*]} failed.\\033[39;49;0m"
+  return 1
+}
+
 # ======================= 如果是64位系统且没安装32位的开发包，则编译要gcc加上 --disable-multilib 参数, 不生成32位库 =======================
 SYS_LONG_BIT=$(getconf LONG_BIT)
 
@@ -396,39 +421,26 @@ if [[ ! -e "llvm-project-$LLVM_VERSION/.git" ]]; then
   exit 1
 fi
 
-check_and_download "libedit" "libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz" "http://thrysoee.dk/editline/libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz" "libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz"
+# thrysoee.dk blocks some networks with "456 Blocked", so the mirrors of the same tarball are the fallbacks
+download_compressed_package "libedit" "libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz" "libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz" \
+  "http://thrysoee.dk/editline/libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz" \
+  "https://distfiles.macports.org/libedit/libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz" \
+  "https://deb.debian.org/debian/pool/main/libe/libedit/libedit_3.1-${COMPOMENTS_LIBEDIT_VERSION#*-}.orig.tar.gz"
 if [[ $? -ne 0 ]]; then
-  rm -f "libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz"
-  echo -e "\\033[31;1mDownload from http://thrysoee.dk/editline/libedit-$COMPOMENTS_LIBEDIT_VERSION.tar.gz failed.\\033[39;49;0m"
   exit 1
 fi
 
-check_and_download "libffi" "libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz" "$REPOSITORY_MIRROR_URL_GITHUB/libffi/libffi/releases/download/v$COMPOMENTS_LIBFFI_VERSION/libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz" "libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz"
+download_compressed_package "libffi" "libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz" "libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz" \
+  "$REPOSITORY_MIRROR_URL_GITHUB/libffi/libffi/releases/download/v$COMPOMENTS_LIBFFI_VERSION/libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz"
 if [[ $? -ne 0 ]]; then
-  rm -f "libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz"
-  echo -e "\\033[31;1mDownload from $REPOSITORY_MIRROR_URL_GITHUB/libffi/libffi/releases/download/v$COMPOMENTS_LIBFFI_VERSION/libffi-$COMPOMENTS_LIBFFI_VERSION.tar.gz failed.\\033[39;49;0m"
   exit 1
 fi
 
-# gitlab.gnome.org responds 406 with an empty body in some networks, fallback to the github mirror of the same source.
-# check_and_download treats a HTTP error response as success, so the tarball is verified before use
-LIBXML2_PKG="libxml2-$COMPOMENTS_LIBXML2_VERSION.tar.gz"
-LIBXML2_DOWNLOAD_URLS=(
-  "https://gitlab.gnome.org/GNOME/libxml2/-/archive/v$COMPOMENTS_LIBXML2_VERSION/$LIBXML2_PKG"
+# gitlab.gnome.org responds 406 with an empty body in some networks, fallback to the github mirror of the same source
+download_compressed_package "libxml2" "libxml2-$COMPOMENTS_LIBXML2_VERSION.tar.gz" "libxml2-$COMPOMENTS_LIBXML2_VERSION.tar.gz" \
+  "https://gitlab.gnome.org/GNOME/libxml2/-/archive/v$COMPOMENTS_LIBXML2_VERSION/libxml2-$COMPOMENTS_LIBXML2_VERSION.tar.gz" \
   "$REPOSITORY_MIRROR_URL_GITHUB/GNOME/libxml2/archive/refs/tags/v$COMPOMENTS_LIBXML2_VERSION.tar.gz"
-)
-if [[ -e "$LIBXML2_PKG" ]] && ! gzip -t "$LIBXML2_PKG" 2>/dev/null; then
-  rm -f "$LIBXML2_PKG"
-fi
-for LIBXML2_URL in "${LIBXML2_DOWNLOAD_URLS[@]}"; do
-  check_and_download "libxml2" "$LIBXML2_PKG" "$LIBXML2_URL" "$LIBXML2_PKG"
-  if [[ $? -eq 0 ]] && gzip -t "$LIBXML2_PKG" 2>/dev/null; then
-    break
-  fi
-  rm -f "$LIBXML2_PKG"
-done
-if [[ ! -s "$LIBXML2_PKG" ]]; then
-  echo -e "\\033[31;1mDownload $LIBXML2_PKG from ${LIBXML2_DOWNLOAD_URLS[*]} failed.\\033[39;49;0m"
+if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
@@ -436,9 +448,9 @@ if [[ ! -e "zlib-$COMPOMENTS_ZLIB_VERSION" ]]; then
   git clone -b "v$COMPOMENTS_ZLIB_VERSION" --depth 1 "$REPOSITORY_MIRROR_URL_GITHUB/madler/zlib.git" "zlib-$COMPOMENTS_ZLIB_VERSION"
 fi
 
-PYTHON_PKG=$(check_and_download "python" "Python-*.tar.xz" "https://www.python.org/ftp/python/$COMPOMENTS_PYTHON_VERSION/Python-$COMPOMENTS_PYTHON_VERSION.tar.xz")
+PYTHON_PKG=$(download_compressed_package "python" "Python-*.tar.xz" "Python-$COMPOMENTS_PYTHON_VERSION.tar.xz" "https://www.python.org/ftp/python/$COMPOMENTS_PYTHON_VERSION/Python-$COMPOMENTS_PYTHON_VERSION.tar.xz")
 if [[ $? -ne 0 ]]; then
-  return
+  exit 1
 fi
 
 if [[ ! -e "swig-$COMPOMENTS_SWIG_VERSION" ]]; then
@@ -511,6 +523,15 @@ function build_llvm_toolchain() {
 
   # Try to use the same triple as gcc, so we can find the correct libgcc
   BUILD_TARGET_TRIPLE=$(env LANG=en_US.UTF-8 LANGUAGE=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$CC" -v 2>&1 | grep -i 'Target:' | awk '{print $NF}')
+  # clang normalizes triples that have no vendor (gcc's "x86_64-linux-gnu" -> "x86_64-unknown-linux-gnu") and looks up the
+  # runtimes (flang-rt's library and Fortran modules) by the normalized triple. Without the same form flang-rt is installed
+  # into one directory and searched in another.
+  BUILD_TARGET_TRIPLE_OS='(linux|kfreebsd|freebsd|netbsd|openbsd|darwin|windows|mingw|solaris|illumos|aix|haiku|fuchsia|rtems|nacl|elf)'
+  if [[ "$BUILD_TARGET_TRIPLE" =~ ^([^-]+)-${BUILD_TARGET_TRIPLE_OS}([^-]*)-([^-]+)$ ]]; then
+    BUILD_TARGET_TRIPLE="${BASH_REMATCH[1]}-unknown-${BASH_REMATCH[2]}${BASH_REMATCH[3]}-${BASH_REMATCH[4]}"
+  elif [[ "$BUILD_TARGET_TRIPLE" =~ ^([^-]+)-${BUILD_TARGET_TRIPLE_OS}([^-]*)$ ]]; then
+    BUILD_TARGET_TRIPLE="${BASH_REMATCH[1]}-unknown-${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+  fi
   if [[ ! -z "$BUILD_TARGET_TRIPLE" ]]; then
     STAGE_BUILD_EXT_COMPILER_FLAGS=("${STAGE_BUILD_EXT_COMPILER_FLAGS[@]}"
       "-DLLVM_DEFAULT_TARGET_TRIPLE=$BUILD_TARGET_TRIPLE" "-DBOOTSTRAP_LLVM_DEFAULT_TARGET_TRIPLE=$BUILD_TARGET_TRIPLE"
@@ -536,6 +557,21 @@ function build_llvm_toolchain() {
   if [[ ! -z "$BUILD_USE_LD" ]]; then
     STAGE_BUILD_EXT_COMPILER_FLAGS=("${STAGE_BUILD_EXT_COMPILER_FLAGS[@]}"
       "-DLLVM_USE_LINKER=$BUILD_USE_LD" "-DBOOTSTRAP_LLVM_USE_LINKER=$BOOTSTRAP_BUILD_USE_LD")
+  fi
+
+  # lld runs one ThinLTO thread per core in every link of stage 2, several links at the same time would exhaust the
+  # memory. So the cores are split between the parallel links. -D overrides the value in distribution-stage1.cmake.
+  # -fuse-ld=lld is part of the flags because the compiler checks of the stage 2 configure link with the default linker,
+  # which may reject the lld specific option.
+  if [[ "$(uname -s)" == "Linux" && ( -z "$BOOTSTRAP_BUILD_USE_LD" || "$BOOTSTRAP_BUILD_USE_LD" == "lld" ) && "x$BUILD_JOBS_MAX_NUMBER" != "x" && $BUILD_JOBS_MAX_NUMBER -gt 0 && $LINK_JOBS_MAX_NUMBER -ge 1 ]]; then
+    THINLTO_JOBS=$(($BUILD_JOBS_MAX_NUMBER / $LINK_JOBS_MAX_NUMBER))
+    if [[ $THINLTO_JOBS -lt 1 ]]; then
+      THINLTO_JOBS=1
+    fi
+    STAGE_BUILD_EXT_COMPILER_FLAGS=("${STAGE_BUILD_EXT_COMPILER_FLAGS[@]}"
+      "-DBOOTSTRAP_CMAKE_SHARED_LINKER_FLAGS=-ldl -lpthread -fuse-ld=lld -Wl,--thinlto-jobs=$THINLTO_JOBS"
+      "-DBOOTSTRAP_CMAKE_MODULE_LINKER_FLAGS=-ldl -lpthread -fuse-ld=lld -Wl,--thinlto-jobs=$THINLTO_JOBS"
+      "-DBOOTSTRAP_CMAKE_EXE_LINKER_FLAGS=-ldl -lpthread -fuse-ld=lld -Wl,--thinlto-jobs=$THINLTO_JOBS")
   fi
 
   STAGE_BUILD_EXT_COMPILER_FLAGS=("${STAGE_BUILD_EXT_COMPILER_FLAGS[@]}"
@@ -907,6 +943,18 @@ $PREFIX_DIR/*
 " >"$PREFIX_DIR/SPECS/rpm.spec"
 
 source "$PREFIX_DIR/load-llvm-envs.sh"
+
+# libomp is a shared library outside the system's library directories. clang, clang++ and flang read <triple>.cfg next
+# to themselves, so the runtime directory is put on the rpath of the programs they link, which then run without
+# LD_LIBRARY_PATH. (A static libomp is not an option: C programs would fail to link on fmaxl/logbl of libm.)
+if [[ "$(uname -s)" == "Linux" && "$PREFIX_DIR" != *" "* && -x "$PREFIX_DIR/bin/clang" ]]; then
+  LLVM_RUNTIME_TARGET_TRIPLE="$("$PREFIX_DIR/bin/clang" -print-target-triple 2>/dev/null)"
+  LLVM_RUNTIME_LIB_DIR="$PREFIX_DIR/lib/$LLVM_RUNTIME_TARGET_TRIPLE"
+  if [[ ! -z "$LLVM_RUNTIME_TARGET_TRIPLE" && ! -z "$(find "$LLVM_RUNTIME_LIB_DIR" -maxdepth 1 -name '*.so' 2>/dev/null | head -n 1)" ]]; then
+    echo "-Wl,-rpath,$LLVM_RUNTIME_LIB_DIR" >"$PREFIX_DIR/bin/$LLVM_RUNTIME_TARGET_TRIPLE.cfg"
+    echo "rpath added to linked programs: $LLVM_RUNTIME_LIB_DIR ($PREFIX_DIR/bin/$LLVM_RUNTIME_TARGET_TRIPLE.cfg)"
+  fi
+fi
 # Build include-what-you-use
 if [ $BUILD_DOWNLOAD_ONLY -eq 0 ]; then
   cd "$WORKING_DIR"
