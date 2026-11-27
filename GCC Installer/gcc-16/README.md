@@ -74,6 +74,10 @@ WSL2(Debian 13)
 + libxcrypt 4.5.2
 + gdbm latest
 + readline 8.3
++ sqlite 3.54.1
++ bzip2 1.0.8
++ mpdecimal 4.0.1
++ PyYAML 6.0.4
 
 ### 编译目标
 
@@ -95,6 +99,34 @@ WSL2(Debian 13)
 
 + (所有的库都会被安装在**$PREFEX_DIR**里)
 
+### python
+
+`gdb` 组件会带上 python(gdb 的 Python 支持要用)，默认编译两份: 普通版( `bin/python3` )和自由线程版( `experimental/bin/python3` ， `--disable-gil` )。
+它依赖的库都由脚本编译安装，装完后脚本会逐个检查下面的模块，缺了任何一个都算构建失败并退出，错误信息里会列出缺的模块:
+
++ `ssl`、`hashlib`: openssl
++ `sqlite3`: sqlite
++ `bz2`: bzip2
++ `lzma`: xz
++ `compression.zstd`: zstd
++ `ctypes`: libffi
++ `curses`、`curses.panel`: ncurses
++ `readline`: readline
++ `dbm.gnu`: gdbm
++ `zlib`、`pyexpat`、`_elementtree`: zlib、libexpat
++ `_decimal`: mpdecimal
++ `yaml`: PyYAML，按纯 Python 包的方式装进 `site-packages`
+
+`_tkinter`(需要 tcl/tk 的头文件)和 `_uuid`(需要 util-linux 的头文件)不在检查之列，系统里有对应的开发包时才会编出来。
+
+### 并发数
+
+脚本按当前的 CPU 和内存自动决定编译并发数，日志开头会打印 `notice: N cpu(s), M MB memory available. use -jX ...`:
+
++ 不超过 CPU 的逻辑核心数(核心数大于 6 时留一个给系统)
++ 不超过可用内存能支撑的作业数: (可用内存 - 2048 MB) / 768 MB 。最吃内存的是编译 gcc 本身的阶段，x86_64 上实测 31 个作业时峰值约 20GB(平均每个作业 640MB)
++ 可以用环境变量调整: `GCC_PARALLEL_JOB_MEMORY_MB`(每个编译作业按多少内存估算，默认 768，设为 0 则不按内存限制)、`GCC_PARALLEL_RESERVED_MEMORY_MB`(留给系统和其他程序的内存，默认 2048)、`GCC_PARALLEL_BUILD_MAX_JOBS`(并发数的上限)
+
 ### 额外建议
 
 给特定用户安装 gdb的pretty-printer 用以友好打印stdc++的stl容器
@@ -109,12 +141,18 @@ WSL2(Debian 13)
 + openssl使用3.5 LTS。openssl 4.x移除了python 3.15仍在使用的 `OPENSSL_sk_set_thunks` ，会导致python的 `_ssl` 模块不可用
 + mold使用2.42.1。mold 3.x改为Rust实现，不再支持cmake构建
 + gdb链接和运行时都使用工具链自带的终端库。gdb和readline按 `termcap、tinfow、tinfo...` 的顺序探测 `tgetent` ，而ncurses不提供libtermcap，所以脚本在安装ncurses后补一个 `libtermcap.so -> libtinfo.so` 的别名。否则gdb会链接到系统的libtermcap/libtinfo，运行时又因为RPATH加载工具链里的libtinfo，每次启动都打印 `no version information available`
++ python 3.15 起源码里不再带 libmpdec， `decimal` 模块需要系统提供 mpdecimal(>= 2.5.0)，找不到时会退化成没有C加速的纯Python实现，所以脚本会编译 mpdecimal
++ PyYAML 的源码包里没有预生成的C扩展源文件，而 ensurepip 从 python 3.12 起只带 pip、不带 setuptools，没法用 pip 从源码构建，所以脚本把它的纯Python实现按 wheel 的目录布局直接装进 `site-packages`( `pip show PyYAML` 能看到， `pip check` 没有报错)
++ 下载的源码包在解压前会用 `tar -t` 校验，已经损坏的(比如下载到的是错误页面)会被删掉重新下载
 
 ### History
 
 + 2026-11-27
   + 修复gdb的终端库: 安装ncurses后补 `libtermcap.so -> libtinfo.so` 和 `libtermcap.a -> libtinfo.a` 的别名，gdb链接和运行时都用工具链自带的库，
     不再每次启动都打印 `no version information available` (见“兼容性说明”)
+  + 补全 python 的依赖: 新增 sqlite、bzip2、mpdecimal、PyYAML，装完后检查 python 的扩展模块，缺了会报错退出 (见“python”)
+  + 编译并发数改为按 CPU 和可用内存自动计算，可用 `GCC_PARALLEL_*` 环境变量调整 (见“并发数”)
+  + 下载的源码包解压前先校验，损坏的重新下载
 + 2026-11-26    Created
   + gcc -> 16.2.0
   + binutils -> 2.47

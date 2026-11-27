@@ -34,8 +34,20 @@ COMPOMENTS_LIBEXPAT_VERSION=2.11.0
 COMPOMENTS_LIBXCRYPT_VERSION=4.5.2
 COMPOMENTS_GDBM_VERSION=latest
 COMPOMENTS_READLINE_VERSION=8.3
+# python 的 sqlite3 模块用的库。用的是带 configure 脚本的 "autoconf" 源码包，版本号是去掉点的 3540100 (即 3.54.1)，
+# sqlite.org 上的目录是发布年份
+COMPOMENTS_SQLITE_VERSION=3540100
+COMPOMENTS_SQLITE_URL="https://www.sqlite.org/2026/sqlite-autoconf-$COMPOMENTS_SQLITE_VERSION.tar.gz"
+# python 的 bz2 模块用的库
+COMPOMENTS_BZIP2_VERSION=1.0.8
+# python 的 _decimal 模块用的库。python 3.15 起源码里不再带 libmpdec(configure 默认 --with-system-libmpdec)，
+# 系统里没有 mpdecimal 时 decimal 会退化成没有 C 加速的纯 Python 实现
+COMPOMENTS_MPDECIMAL_VERSION=4.0.1
+COMPOMENTS_MPDECIMAL_URL="https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-$COMPOMENTS_MPDECIMAL_VERSION.tar.gz"
 # distcc 3.4 use distutils which is removed from python 3.12.2, we use python 3.11 by now
 COMPOMENTS_PYTHON_VERSION=3.15.2
+# PyYAML 和 python 一起装进工具链，LLVM Installer 编译 libc 时要用它的 yaml 模块
+COMPOMENTS_PYYAML_VERSION=6.0.4
 COMPOMENTS_GDB_VERSION=18.1
 COMPOMENTS_GLOBAL_VERSION=6.7
 COMPOMENTS_LIBICONV_VERSION=1.19.1
@@ -103,7 +115,7 @@ while getopts "dp:cht:u:g:ln" OPTION; do
     echo "-c                          clean build cache."
     echo "-d                          download only."
     echo "-h                          help message."
-    echo "-t [build target]           set build target(m4 autoconf automake libtool pkgconfig gmp mpfr mpc isl xz zstd lz4 zlib libiconv libffi gcc bison binutils make openssl readline ncurses libexpat libxcrypt gdbm gdb libatomic_ops bdw-gc global mold)."
+    echo "-t [build target]           set build target(m4 autoconf automake libtool pkgconfig gmp mpfr mpc isl xz zstd lz4 zlib libiconv libffi gcc bison binutils make openssl readline ncurses libexpat libxcrypt gdbm sqlite bzip2 mpdecimal gdb libatomic_ops bdw-gc global mold)."
     echo "-u [compoment option]       add dependency compoments build options."
     echo "-g [gnu option]             add gcc,binutils,gdb build options."
     echo "-n                          print toolchain version and exit."
@@ -198,10 +210,32 @@ if [[ ! -z "$GCC_OPT_DISABLE_MULTILIB" ]] && [[ "$GCC_OPT_DISABLE_MULTILIB"=="--
   done
 fi
 
-# ======================= 检测CPU数量，编译线程数按CPU核心数来 =======================
-BUILD_JOBS_MAX_NUMBER=$(nproc)
+# ======================= 并发数: 不超过CPU核心数, 也不超过可用内存能支撑的作业数 =======================
+# 最吃内存的是编译 gcc 本身的阶段: x86_64 上实测 31 个作业时峰值约 20GB(平均每个作业 640MB)，其他组件大多只占几百 MB。
+# 多数机器上是 CPU 核心数先到上限；内存小的机器(或者还跑着别的程序)上则由可用内存决定，避免把 swap 用满。
+#   GCC_PARALLEL_JOB_MEMORY_MB        每个编译作业按多少内存估算(默认768)，设为 0 则不按内存限制
+#   GCC_PARALLEL_RESERVED_MEMORY_MB   留给系统和其他程序的内存(默认2048)
+#   GCC_PARALLEL_BUILD_MAX_JOBS       并发数的上限
+BUILD_CPU_NUMBER=$(nproc)
+BUILD_MEMORY_AVAILABLE_KB=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+BUILD_JOBS_MAX_NUMBER=$BUILD_CPU_NUMBER
 if [[ $BUILD_JOBS_MAX_NUMBER -gt 6 ]]; then
   BUILD_JOBS_MAX_NUMBER=$(($BUILD_JOBS_MAX_NUMBER - 1))
+fi
+if [[ "x$GCC_PARALLEL_JOB_MEMORY_MB" == "x" ]]; then
+  GCC_PARALLEL_JOB_MEMORY_MB=768
+fi
+if [[ "x$GCC_PARALLEL_RESERVED_MEMORY_MB" == "x" ]]; then
+  GCC_PARALLEL_RESERVED_MEMORY_MB=2048
+fi
+if [[ $GCC_PARALLEL_JOB_MEMORY_MB -gt 0 && "x$BUILD_MEMORY_AVAILABLE_KB" != "x" ]]; then
+  let BUILD_JOBS_BY_MEMORY=($BUILD_MEMORY_AVAILABLE_KB-$GCC_PARALLEL_RESERVED_MEMORY_MB*1024)/$GCC_PARALLEL_JOB_MEMORY_MB/1024
+  if [[ $BUILD_JOBS_BY_MEMORY -lt 1 ]]; then
+    BUILD_JOBS_BY_MEMORY=1
+  fi
+  if [[ $BUILD_JOBS_MAX_NUMBER -gt $BUILD_JOBS_BY_MEMORY ]]; then
+    BUILD_JOBS_MAX_NUMBER=$BUILD_JOBS_BY_MEMORY
+  fi
 fi
 if [[ "x$GCC_PARALLEL_BUILD_MAX_JOBS" != "x" ]]; then
   if [[ $BUILD_JOBS_MAX_NUMBER -gt $GCC_PARALLEL_BUILD_MAX_JOBS ]]; then
@@ -211,7 +245,7 @@ fi
 
 BUILD_THREAD_OPT="-j$BUILD_JOBS_MAX_NUMBER"
 # BUILD_THREAD_OPT="";
-echo -e "\\033[32;1mnotice: $(nproc) cpu(s) detected. use $BUILD_THREAD_OPT for multi-process compile."
+echo -e "\\033[32;1mnotice: $BUILD_CPU_NUMBER cpu(s), $(($BUILD_MEMORY_AVAILABLE_KB / 1024)) MB memory available. use $BUILD_THREAD_OPT for multi-process compile.\\033[39;49;0m"
 
 # ======================= 统一的包检查和下载函数 =======================
 function check_and_download() {
@@ -220,7 +254,17 @@ function check_and_download() {
   PKG_URL="$3"
 
   PKG_VAR_VAL=($(find . -maxdepth 1 -type f -name "$PKG_MATCH_EXPR"))
-  if [[ ${#PKG_VAR_VAL[@]} -gt 0 ]]; then
+  # Some hosts answer a request with a short html error page instead of the file, so an existing archive is only used
+  # when it can be read as a compressed archive. A broken one is removed and downloaded again.
+  # (Messages go to stderr: the caller reads the path of the package from stdout.)
+  for PKG_VAR_ONE in ${PKG_VAR_VAL[@]}; do
+    if ! tar -taf "$PKG_VAR_ONE" > /dev/null 2>&1; then
+      echo -e "\\033[33;1m$PKG_VAR_ONE is not a valid archive, it will be downloaded again.\\033[39;49;0m" >&2
+      rm -f "$PKG_VAR_ONE" || true
+    fi
+  done
+  PKG_VAR_VAL=($(find . -maxdepth 1 -type f -name "$PKG_MATCH_EXPR"))
+  if [[ ${#PKG_VAR_VAL} -gt 0 ]]; then
     echo "${PKG_VAR_VAL[0]}"
     return 0
   fi
@@ -279,6 +323,77 @@ function is_in_list() {
 
   echo 1
   exit 1
+}
+
+# ======================= 检查 Python 的常用扩展模块 =======================
+# 这些模块依赖的库都是脚本自己编译安装的，缺了哪个就说明 python 没有完整构建(比如对应的库没有被 configure 找到)。
+# _tkinter 依赖图形环境的头文件，_uuid 依赖 util-linux 的开发头文件，这两个不要求。
+# usage: python_modules_ok <python> <0|1: yaml 模块是否必需>
+function python_modules_ok() {
+  local M
+  local FAILED_MODULES=""
+  for M in ssl hashlib sqlite3 bz2 lzma compression.zstd ctypes curses curses.panel readline dbm.gnu zlib pyexpat _elementtree _decimal; do
+    env -i PATH=/usr/bin:/bin "$1" -c "import $M" >/dev/null 2>&1 || FAILED_MODULES="$FAILED_MODULES $M"
+  done
+  if [[ "$2" != "0" ]]; then
+    env -i PATH=/usr/bin:/bin "$1" -c "import yaml" >/dev/null 2>&1 || FAILED_MODULES="$FAILED_MODULES yaml"
+  fi
+  if [[ ! -z "$FAILED_MODULES" ]]; then
+    echo -e "\\033[31;1mError: python modules can not be imported:$FAILED_MODULES.\\033[39;49;0m"
+    return 1
+  fi
+  return 0
+}
+
+# ======================= 安装 PyYAML =======================
+# ensurepip 从 python 3.12 起只带 pip，不再带 setuptools，所以没法用 pip 从源码构建 PyYAML。
+# 它的纯 Python 实现(lib/yaml)本身是完整的，libyaml 的 C 加速模块只是可选(构建时还需要 Cython)，
+# 这里按纯 Python wheel 的布局装进 site-packages。
+# usage: install_pyyaml <python> <pyyaml source dir>
+function install_pyyaml() {
+  "$1" - "$2/lib/yaml" "$COMPOMENTS_PYYAML_VERSION" <<'PYEOF'
+import base64
+import csv
+import hashlib
+import io
+import os
+import shutil
+import sysconfig
+import sys
+
+yaml_src, version = sys.argv[1], sys.argv[2]
+site_packages = sysconfig.get_paths()["purelib"]
+dist_info = os.path.join(site_packages, "PyYAML-%s.dist-info" % version)
+shutil.rmtree(os.path.join(site_packages, "yaml"), ignore_errors=True)
+shutil.rmtree(dist_info, ignore_errors=True)
+shutil.copytree(yaml_src, os.path.join(site_packages, "yaml"))
+os.makedirs(dist_info)
+with open(os.path.join(dist_info, "METADATA"), "w") as f:
+    f.write("Metadata-Version: 2.1\nName: PyYAML\nVersion: %s\nSummary: YAML parser and emitter for Python\n" % version)
+with open(os.path.join(dist_info, "WHEEL"), "w") as f:
+    f.write("Wheel-Version: 1.0\nGenerator: installer.sh\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+# RECORD lists every installed file with its digest, pip needs it to know what PyYAML consists of.
+record = io.StringIO()
+writer = csv.writer(record, lineterminator="\n")
+for root, _, files in os.walk(os.path.join(site_packages, "yaml")):
+    for name in sorted(files):
+        path = os.path.join(root, name)
+        data = open(path, "rb").read()
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        writer.writerow([os.path.relpath(path, site_packages), "sha256=" + digest, len(data)])
+for name in ("METADATA", "WHEEL"):
+    path = os.path.join(dist_info, name)
+    writer.writerow([os.path.relpath(path, site_packages), "", ""])
+with open(os.path.join(dist_info, "RECORD"), "w") as f:
+    record.seek(0)
+    shutil.copyfileobj(record, f)
+    f.write(os.path.relpath(os.path.join(dist_info, "RECORD"), site_packages) + ",,\n")
+print("PyYAML %s installed to %s" % (version, site_packages))
+PYEOF
+  if [[ $? -ne 0 ]]; then
+    echo -e "\\033[31;1minstall PyYAML failed.\\033[39;49;0m"
+    exit 1
+  fi
 }
 
 # ======================================= 搞起 =======================================
@@ -2124,6 +2239,99 @@ fi
 # bootstrap bison, because it may depend on readline and libiconv
 build_bison "$PREFIX_DIR"
 
+# ======================= install sqlite (python 的 sqlite3 模块用) =======================
+if [[ -z "$BUILD_TARGET_COMPOMENTS" ]] || [[ "0" == $(is_in_list sqlite $BUILD_TARGET_COMPOMENTS) ]]; then
+  SQLITE_PKG=$(check_and_download "sqlite" "sqlite-autoconf-$COMPOMENTS_SQLITE_VERSION.tar.gz" "$COMPOMENTS_SQLITE_URL")
+  if [[ $? -ne 0 ]]; then
+    echo -e "$SQLITE_PKG"
+    exit 1
+  fi
+  if [[ $BUILD_DOWNLOAD_ONLY -eq 0 ]]; then
+    tar -axvf "$SQLITE_PKG"
+    SQLITE_DIR=$(ls -d sqlite-autoconf-$COMPOMENTS_SQLITE_VERSION* | grep -v \.tar\.gz)
+    cd $SQLITE_DIR
+    cleanup_configure_cache
+
+    # sqlite-autoconf 的 configure 是 autosetup 生成的，不接受 --with-pic (CFLAGS 里已经带了 -fPIC)。
+    # 它的 Makefile 除了 configure 记录的 LDFLAGS 外还直接展开环境变量 LDFLAGS，而 make 会把 $ORIGIN 的 $O 当成变量，
+    # 所以传给 configure 和 make 的 LDFLAGS 都要用 make 的写法($$)
+    SQLITE_LDFLAGS="${LDFLAGS//\$/\$\$}"
+    env LDFLAGS="$SQLITE_LDFLAGS" ./configure "--prefix=$PREFIX_DIR"
+    env LDFLAGS="$SQLITE_LDFLAGS" make $BUILD_THREAD_OPT || env LDFLAGS="$SQLITE_LDFLAGS" make
+    if [[ $? -ne 0 ]]; then
+      echo -e "\\033[31;1mError: Build sqlite failed.\\033[39;49;0m"
+      exit 1
+    fi
+    make install
+
+    cd "$WORKING_DIR"
+  fi
+fi
+
+# ======================= install bzip2 (python 的 bz2 模块用) =======================
+if [[ -z "$BUILD_TARGET_COMPOMENTS" ]] || [[ "0" == $(is_in_list bzip2 $BUILD_TARGET_COMPOMENTS) ]]; then
+  BZIP2_PKG=$(check_and_download "bzip2" "bzip2-$COMPOMENTS_BZIP2_VERSION.tar.gz" "https://sourceware.org/pub/bzip2/bzip2-$COMPOMENTS_BZIP2_VERSION.tar.gz")
+  if [[ $? -ne 0 ]]; then
+    echo -e "$BZIP2_PKG"
+    exit 1
+  fi
+  if [[ $BUILD_DOWNLOAD_ONLY -eq 0 ]]; then
+    tar -axvf "$BZIP2_PKG"
+    BZIP2_DIR=$(ls -d bzip2-$COMPOMENTS_BZIP2_VERSION* | grep -v \.tar\.gz)
+    cd $BZIP2_DIR
+    make clean || true
+
+    # bzip2 没有 configure 脚本: 动态库由 Makefile-libbz2_so 生成，静态库、头文件和工具由 install 目标安装
+    make $BUILD_THREAD_OPT -f Makefile-libbz2_so CC="$CC" CFLAGS="${CFLAGS}" ||
+      make -f Makefile-libbz2_so CC="$CC" CFLAGS="${CFLAGS}"
+    if [[ $? -ne 0 ]]; then
+      echo -e "\\033[31;1mError: Build bzip2 shared library failed.\\033[39;49;0m"
+      exit 1
+    fi
+    make $BUILD_THREAD_OPT CC="$CC" CFLAGS="${CFLAGS}" LDFLAGS="${LDFLAGS//\$/\$\$}" ||
+      make CC="$CC" CFLAGS="${CFLAGS}" LDFLAGS="${LDFLAGS//\$/\$\$}"
+    if [[ $? -ne 0 ]]; then
+      echo -e "\\033[31;1mError: Build bzip2 failed.\\033[39;49;0m"
+      exit 1
+    fi
+    make install PREFIX="$PREFIX_DIR"
+    # Makefile-libbz2_so 生成带 soname(libbz2.so.1.0)的 libbz2.so.<版本> 和 libbz2.so.1.0 这个链接，再补一个 libbz2.so 供链接用
+    cp -f "libbz2.so.$COMPOMENTS_BZIP2_VERSION" "$PREFIX_DIR/lib/"
+    ln -sf "libbz2.so.$COMPOMENTS_BZIP2_VERSION" "$PREFIX_DIR/lib/libbz2.so.1.0"
+    ln -sf "libbz2.so.$COMPOMENTS_BZIP2_VERSION" "$PREFIX_DIR/lib/libbz2.so"
+
+    cd "$WORKING_DIR"
+  fi
+fi
+
+# ======================= install mpdecimal (python 的 _decimal 模块用) =======================
+if [[ -z "$BUILD_TARGET_COMPOMENTS" ]] || [[ "0" == $(is_in_list mpdecimal $BUILD_TARGET_COMPOMENTS) ]]; then
+  MPDECIMAL_PKG=$(check_and_download "mpdecimal" "mpdecimal-$COMPOMENTS_MPDECIMAL_VERSION.tar.gz" "$COMPOMENTS_MPDECIMAL_URL")
+  if [[ $? -ne 0 ]]; then
+    echo -e "$MPDECIMAL_PKG"
+    exit 1
+  fi
+  if [[ $BUILD_DOWNLOAD_ONLY -eq 0 ]]; then
+    tar -axvf "$MPDECIMAL_PKG"
+    MPDECIMAL_DIR=$(ls -d mpdecimal-$COMPOMENTS_MPDECIMAL_VERSION* | grep -v \.tar\.gz)
+    cd $MPDECIMAL_DIR
+    cleanup_configure_cache
+
+    # 和 sqlite 一样，它的 Makefile 直接展开环境变量 LDFLAGS，所以传给 configure 和 make 的都要用 make 的写法($$)。
+    # python 的 configure 用 pkg-config 找 libmpdec(>= 2.5.0)，libmpdec.pc 由 make install 装到 lib/pkgconfig 下
+    MPDECIMAL_LDFLAGS="${LDFLAGS//\$/\$\$}"
+    env LDFLAGS="$MPDECIMAL_LDFLAGS" ./configure "--prefix=$PREFIX_DIR"
+    env LDFLAGS="$MPDECIMAL_LDFLAGS" make $BUILD_THREAD_OPT || env LDFLAGS="$MPDECIMAL_LDFLAGS" make
+    if [[ $? -ne 0 ]]; then
+      echo -e "\\033[31;1mError: Build mpdecimal failed.\\033[39;49;0m"
+      exit 1
+    fi
+    make install
+
+    cd "$WORKING_DIR"
+  fi
+fi
+
 # ======================= install gdb =======================
 function build_python() {
   INSTALL_PREFIX_PATH="$1"
@@ -2134,10 +2342,15 @@ function build_python() {
     echo -e "$PYTHON_PKG"
     exit 1
   fi
+  PYYAML_PKG=$(check_and_download "pyyaml" "pyyaml-$COMPOMENTS_PYYAML_VERSION.tar.gz" "$REPOSITORY_MIRROR_URL_GITHUB/yaml/pyyaml/archive/refs/tags/$COMPOMENTS_PYYAML_VERSION.tar.gz" "pyyaml-$COMPOMENTS_PYYAML_VERSION.tar.gz")
+  if [[ $? -ne 0 ]]; then
+    echo -e "$PYYAML_PKG"
+    exit 1
+  fi
 
   if [[ $BUILD_DOWNLOAD_ONLY -eq 0 ]]; then
     tar -axvf $PYTHON_PKG
-    PYTHON_DIR=$(ls -d Python-$COMPOMENTS_PYTHON_VERSION* | grep -v \.tar\.xz)
+    PYTHON_DIR=$(ls -d Python-$COMPOMENTS_PYTHON_VERSION* | grep -v \.tar.xz)
     cd $PYTHON_DIR
     # --enable-optimizations require gcc 8.1.0 or later
     PYTHON_CONFIGURE_OPTIONS=("--prefix=$INSTALL_PREFIX_PATH" "--enable-optimizations" "--with-ensurepip=install" "--enable-shared" "--with-dbmliborder=gdbm:ndbm:bdb")
@@ -2157,8 +2370,19 @@ function build_python() {
       exit 1
     fi
     make install
-
     cd "$WORKING_DIR"
+
+    # PyYAML 装进刚装好的 python，然后检查上面装的那些库对应的模块是不是都编出来了
+    tar -axvf "$PYYAML_PKG"
+    PYTHON_BIN="$INSTALL_PREFIX_PATH/bin/python3"
+    if [[ ! -x "$PYTHON_BIN" ]]; then
+      PYTHON_BIN="$(ls "$INSTALL_PREFIX_PATH"/bin/python3.* 2>/dev/null | head -n 1)"
+    fi
+    install_pyyaml "$PYTHON_BIN" "$WORKING_DIR/pyyaml-$COMPOMENTS_PYYAML_VERSION"
+    if ! python_modules_ok "$PYTHON_BIN" 1; then
+      echo -e "\\033[31;1mError: python ($PYTHON_BIN) was built without the modules listed above. They need the libraries this script installs before python (sqlite, bzip2, mpdecimal, xz, zstd, libffi, ncurses, readline, gdbm, ...), which a restricted -t list does not build. See also the end of the configure output.\\033[39;49;0m"
+      exit 1
+    fi
   fi
 }
 
