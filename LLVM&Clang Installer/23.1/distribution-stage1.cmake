@@ -203,8 +203,8 @@ endforeach()
 # Stage1 itself only needs clang and lld to build stage2. The bootstrap build passes stage1's
 # LLVM_ENABLE_PROJECTS and LLVM_ENABLE_RUNTIMES through to stage2, which silently overrides the lists in
 # distribution-stage2.cmake, so the stage2 lists are also handed over explicitly here.
-set(BOOTSTRAP_LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;flang;lld;lldb;mlir;llvm;polly" CACHE STRING "")
-set(BOOTSTRAP_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp;flang-rt" CACHE STRING "")
+set(BOOTSTRAP_LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;lld;lldb;mlir;llvm;polly" CACHE STRING "")
+set(BOOTSTRAP_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp" CACHE STRING "")
 
 # Setup the bootstrap build.
 set(CLANG_ENABLE_BOOTSTRAP ON CACHE BOOL "")

@@ -1,28 +1,29 @@
 # This file sets up a CMakeCache for the second stage of a Fuchsia toolchain build.
 
-set(LLVM_TARGETS_TO_BUILD Native CACHE STRING "") # X86;ARM;AArch64;RISCV
+# The backends for GPU and SPIR-V devices are needed by clang to compile device code and to build libclc (see the
+# GPU targets in RUNTIME_TARGETS below). Stage1 only builds stage2 and keeps the native backend.
+set(LLVM_TARGETS_TO_BUILD "Native;AMDGPU;NVPTX;SPIRV" CACHE STRING "") # X86;ARM;AArch64;RISCV
 
 set(PACKAGE_VENDOR OWenT CACHE STRING "")
 
-# pstl is removed in LLVM 23. libclc becomes a runtime that only supports OpenCL device triples(e.g. spirv64-unknown-unknown),
-# it can not be built for the native host triple any more, so it's removed too.
+# pstl is removed in LLVM 23.
 # Not enabled here, see README:
 #   llvm-libgcc  can not be enabled together with compiler-rt and libunwind
 #   orc-rt       orc-rt/lib/executor/ExecutorProcessInfo.cpp misses #include <cerrno> and fails to compile with libc++
 #   offload      the per-target runtimes build leaves CMAKE_SYSTEM_PROCESSOR empty, which offload's host plugin needs
 #   libsycl      depends on offload
+#   libc         is built by installer-bootstrap.sh into a sysroot of its own
+#   libclc       only supports device triples, it is built for the GPU targets below
 # The stage1 lists are passed through to stage2 and would override these two, see BOOTSTRAP_LLVM_ENABLE_* in
 # distribution-stage1.cmake
-set(LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;flang;lld;lldb;mlir;llvm;polly" CACHE STRING "")
-set(LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp;flang-rt" CACHE STRING "")
-# Fortran module files of the runtimes (a separate distribution component each)
-set(LLVM_RUNTIME_DISTRIBUTION_COMPONENTS "libomp-mod;flang-rt-mod" CACHE STRING "")
+set(LLVM_ENABLE_PROJECTS "bolt;clang;clang-tools-extra;lld;lldb;mlir;llvm;polly" CACHE STRING "")
+set(LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp" CACHE STRING "")
 
 set(LLVM_ENABLE_BACKTRACES OFF CACHE BOOL "")
 set(LLVM_ENABLE_DIA_SDK OFF CACHE BOOL "")
 set(LLVM_ENABLE_LIBCXX ON CACHE BOOL "")
-# set(LLVM_ENABLE_LIBEDIT OFF CACHE BOOL "")
-# ThinLTO instead of full LTO: linking the mlir/flang tools with full LTO is mostly single threaded and needs
+# set(LLVM_ENABLE_LIBEDIT OFF CACHE STRING "")
+# ThinLTO instead of full LTO: linking the mlir tools with full LTO is mostly single threaded and needs
 # hours and a lot of memory. ThinLTO is also what upstream uses for its own release builds with mlir and flang.
 if(NOT LLVM_USE_LINKER)
   set(LLVM_ENABLE_LLD ON CACHE BOOL "")
@@ -234,7 +235,11 @@ foreach(target ${LINUX_SCAN_TARGETS})
     set(RUNTIMES_${target}_SANITIZER_TEST_CXX "libc++" CACHE STRING "")
     set(RUNTIMES_${target}_SANITIZER_TEST_CXX_INTREE ON CACHE BOOL "")
     set(RUNTIMES_${target}_LLVM_TOOLS_DIR "${CMAKE_BINARY_DIR}/bin" CACHE BOOL "")
-    set(RUNTIMES_${target}_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp;flang-rt" CACHE STRING "")
+    set(RUNTIMES_${target}_LLVM_ENABLE_RUNTIMES "compiler-rt;libcxx;libcxxabi;libunwind;openmp" CACHE STRING "")
+    # libarcher and libompd are shared libraries that link a shared libc++, which is not built here (libc++ is static
+    # only), so they could never be loaded
+    set(RUNTIMES_${target}_OPENMP_ENABLE_OMPT_TOOLS OFF CACHE BOOL "")
+    set(RUNTIMES_${target}_LIBOMP_OMPD_SUPPORT OFF CACHE BOOL "")
 
     # Use .build-id link.
     list(APPEND RUNTIME_BUILD_ID_LINK "${target}")
@@ -355,6 +360,25 @@ if(FUCHSIA_SDK)
   set(LLVM_RUNTIME_MULTILIB_hwasan_TARGETS "aarch64-unknown-fuchsia" CACHE STRING "")
   set(LLVM_RUNTIME_MULTILIB_hwasan+noexcept_TARGETS "aarch64-unknown-fuchsia" CACHE STRING "")
 endif()
+
+# libclc for AMD, NVIDIA and SPIR-V devices. libclc refuses every non device triple, so it gets runtime targets of
+# its own instead of a place in LLVM_ENABLE_RUNTIMES (that list is handed to every target including the host).
+# clang links libclc by itself for the AMD triple with the "llvm" environment (the form libclc's README uses), for the
+# common amdgcn-amd-amdhsa and the NVPTX/SPIR-V triples it has to be requested (--libclc-lib resp. -mlink-builtin-bitcode).
+# The libraries are looked up in <resource dir>/lib/<triple>, where the runtimes build installs them.
+# The SPIR-V backend of LLVM translates the spirv targets, so no external llvm-spirv is needed.
+foreach(target amdgcn-amd-amdhsa-llvm;amdgcn-amd-amdhsa;nvptx64-nvidia-cuda;spirv64-unknown-unknown)
+  # With LLVM_BUILTIN_TARGETS set below, every runtime target also needs a builtins-<target> (runtimes/CMakeLists.txt)
+  list(APPEND BUILTIN_TARGETS "${target}")
+  list(APPEND RUNTIME_TARGETS "${target}")
+  set(RUNTIMES_${target}_CMAKE_BUILD_TYPE Release CACHE STRING "")
+  set(RUNTIMES_${target}_LLVM_ENABLE_RUNTIMES "libclc" CACHE STRING "")
+endforeach()
+# clang links libclc by itself for the ...-llvm triple, but libclc does not exist yet while its builtins are built
+# (they are a dependency of the libclc build), so every compiler check of that build would fail. -nogpulib turns the
+# lookup off; it is an option of the driver, so the checks can compile and link again.
+set(BUILTINS_amdgcn-amd-amdhsa-llvm_CMAKE_C_FLAGS "-nogpulib" CACHE STRING "")
+set(RUNTIMES_spirv64-unknown-unknown_LIBCLC_USE_SPIRV_BACKEND ON CACHE BOOL "")
 
 set(LLVM_BUILTIN_TARGETS "${BUILTIN_TARGETS}" CACHE STRING "")
 set(LLVM_RUNTIME_TARGETS "${RUNTIME_TARGETS}" CACHE STRING "")
@@ -480,17 +504,6 @@ if(${__MLIR_index} GREATER -1)
        tblgen-lsp-server
        tblgen-to-irdl)
 endif()
-# add_flang_tool(...) in <llvm-project>/flang
-list(FIND LLVM_ENABLE_PROJECTS "flang" __FLANG_index)
-if(${__FLANG_index} GREATER -1)
-  list(APPEND LLVM_TOOLCHAIN_TOOLS_SELECT
-       flang
-       bbc
-       tco
-       fir-opt
-       fir-lsp-server
-       f18-parse-demo)
-endif()
 set(LLVM_TOOLCHAIN_TOOLS ${LLVM_TOOLCHAIN_TOOLS_SELECT} CACHE STRING "")
 
 set(LLVM_DISTRIBUTION_ADDTIONAL_COMPONENTS
@@ -529,13 +542,7 @@ set(LLVM_DISTRIBUTION_ADDTIONAL_COMPONENTS
     mlir_c_runner_utils
     mlir_async_runtime
     mlir_float16_utils
-    mlir_apfloat_wrappers
-    # flang development files and the ISO_Fortran_binding.h header
-    flang-headers
-    flang-libraries
-    flang-cmake-exports
-    flang-fortran-binding
-    )
+    mlir_apfloat_wrappers)
 #[[
 # From <llvm-project>/clang/cmake/caches/MultiDistributionExample.cmake . These targets are development targets, and
 # them will only available when LLVM_INSTALL_TOOLCHAIN_ONLY=OFF
